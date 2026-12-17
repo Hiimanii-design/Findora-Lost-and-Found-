@@ -1,2 +1,1 @@
-# Findora-Lost-and-Found-
-A we Application developed as a college project using base 44
+A web-based Lost and Found platform that helps people report lost belongings, post found items, and connect with individuals who may have lost or found those belongings. It provides a centralized platform to make the process of recovering lost items easier and more organized.
