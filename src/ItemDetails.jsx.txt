@@ -1,0 +1,353 @@
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { base44 } from '@/api/base44Client';
+import {
+  MapPin,
+  Clock,
+  Heart,
+  HandHeart,
+  Flag,
+  Share2,
+  Loader2,
+  ArrowLeft,
+  ShieldCheck,
+  PackageCheck,
+  Trash2,
+  Archive,
+  CheckCircle2,
+  Pencil,
+} from 'lucide-react';
+import { Image } from '@/components/ui/image';
+import CommentSection from '@/components/CommentSection';
+import ClaimDialog from '@/components/ClaimDialog';
+import ReportDialog from '@/components/ReportDialog';
+import EmptyState from '@/components/EmptyState';
+import { asArray, callFunction, loadSocial } from '@/lib/api';
+import { fullDate, statusLabel, timeAgo } from '@/lib/format';
+import { CONTACT_LABEL, isClaimable } from '@/lib/constants';
+import { cn } from '@/lib/utils';
+import { useAuth } from '@/lib/AuthContext';
+
+export default function ItemDetails() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const { user, navigateToLogin } = useAuth();
+  const [item, setItem] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [social, setSocial] = useState({ likeCounts: {}, commentCounts: {}, myLikes: new Set() });
+  const [claimOpen, setClaimOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  const loadItem = async () => {
+    const record = await base44.entities.Item.get(id).catch(() => null);
+    setItem(record);
+    setLoading(false);
+    return record;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    (async () => {
+      const record = await loadItem();
+      if (cancelled || !record) return;
+      const result = await loadSocial([record], user?.id);
+      if (!cancelled) setSocial(result);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [id, user?.id]);
+
+  useEffect(() => {
+    if (loading || item) return;
+    const meta = document.createElement('meta');
+    meta.name = 'prerender-status-code';
+    meta.content = '404';
+    document.head.appendChild(meta);
+    return () => {
+      document.head.removeChild(meta);
+    };
+  }, [loading, item]);
+
+  const toggleLike = async () => {
+    if (!user) {
+      navigateToLogin();
+      return;
+    }
+    const liked = social.myLikes.has(item.id);
+    setSocial((prev) => {
+      const next = new Set(prev.myLikes);
+      if (liked) next.delete(item.id);
+      else next.add(item.id);
+      return {
+        ...prev,
+        myLikes: next,
+        likeCounts: { ...prev.likeCounts, [item.id]: Math.max(0, (prev.likeCounts[item.id] || 0) + (liked ? -1 : 1)) },
+      };
+    });
+    const { error } = await callFunction('itemActions', { action: 'like', item_id: item.id });
+    if (error) setSocial((prev) => ({ ...prev, myLikes: new Set(prev.myLikes) }));
+  };
+
+  const manage = async (action) => {
+    setBusy(true);
+    setNotice('');
+    const { error } = await callFunction('itemActions', { action, item_id: item.id, reason: 'Closed by the poster' });
+    setBusy(false);
+    if (error) {
+      setNotice(error);
+      return;
+    }
+    if (action === 'delete') {
+      navigate('/my-posts');
+      return;
+    }
+    await loadItem();
+  };
+
+  const share = async () => {
+    const url = window.location.href;
+    if (navigator.share) {
+      navigator.share({ title: item.title, url }).catch(() => {});
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (error) {
+      setNotice('Copy this link to share: ' + url);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center gap-2 py-24 text-sm font-semibold text-slate-400">
+        <Loader2 className="h-5 w-5 animate-spin" /> Loading this post…
+      </div>
+    );
+  }
+
+  if (!item) {
+    return (
+      <EmptyState
+        title="This post is no longer available"
+        message="It may have been removed by the poster or an administrator."
+        action={
+          <Link to="/found" className="gradient-button">
+            Browse found items
+          </Link>
+        }
+      />
+    );
+  }
+
+  const isLost = item.type === 'lost';
+  const isOwner = user && item.created_by_id === user.id;
+  const claimable = isClaimable(item);
+  const liked = social.myLikes.has(item.id);
+
+  return (
+    <div className="space-y-6">
+      <button
+        type="button"
+        onClick={() => navigate(-1)}
+        className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-violet-700"
+      >
+        <ArrowLeft className="h-3.5 w-3.5" /> Back to the feed
+      </button>
+
+      <div className="grid gap-6 lg:grid-cols-[1.15fr_1fr]">
+        <div className="soft-card overflow-hidden">
+          <div className="relative aspect-[4/3] w-full overflow-hidden">
+            {item.image_url ? (
+              <Image src={item.image_url} alt={item.title} className="h-full w-full" fittingType="fit" />
+            ) : (
+              <div
+                className={cn(
+                  'flex h-full w-full items-center justify-center bg-gradient-to-br',
+                  isLost ? 'from-violet-500 via-fuchsia-500 to-rose-400' : 'from-cyan-400 via-sky-500 to-indigo-500',
+                )}
+              >
+                <PackageCheck className="h-14 w-14 text-white/70" />
+              </div>
+            )}
+            <span
+              className={cn(
+                'absolute left-4 top-4 rounded-full px-3 py-1.5 text-[11px] font-extrabold uppercase tracking-wide text-white shadow',
+                isLost ? 'bg-rose-500' : 'bg-teal-500',
+              )}
+            >
+              {isLost ? 'Lost' : 'Found'}
+            </span>
+          </div>
+        </div>
+
+        <div className="space-y-5">
+          <div className="soft-card p-5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-violet-50 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wide text-violet-700">
+                {item.category}
+              </span>
+              <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-bold text-slate-600">
+                {statusLabel(item.status)}
+              </span>
+              {item.is_verified && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-bold text-emerald-700">
+                  <ShieldCheck className="h-3 w-3" /> Verified by an administrator
+                </span>
+              )}
+            </div>
+
+            <h1 className="mt-3 font-display text-2xl font-extrabold leading-tight tracking-tight text-slate-900">
+              {item.title}
+            </h1>
+
+            <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-slate-600">{item.description}</p>
+
+            <div className="mt-4 space-y-2 border-t border-border/70 pt-4 text-sm text-slate-500">
+              <div className="flex items-center gap-2">
+                <MapPin className="h-4 w-4 text-violet-400" /> {item.location}
+              </div>
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 text-violet-400" /> {fullDate(item.occurred_at)} · reported {timeAgo(item.created_date)}
+              </div>
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-violet-400" />
+                {isLost
+                  ? 'Posted by ' + (item.reporter_name || 'a member')
+                  : 'Handed in by ' + (item.reporter_name || 'a member')}
+                {item.contact_method && (
+                  <span className="text-xs text-slate-400">· handover via {CONTACT_LABEL[item.contact_method] || 'the app'}</span>
+                )}
+              </div>
+              {isOwner && Number(item.open_claims) > 0 && (
+                <div className="rounded-2xl bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800">
+                  {item.open_claims} claim{item.open_claims > 1 ? 's' : ''} in progress. You'll be notified the moment an
+                  administrator approves a handover.
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleLike}
+                className={cn(
+                  'inline-flex items-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-bold transition',
+                  liked ? 'bg-rose-50 text-rose-600' : 'bg-slate-50 text-slate-500 hover:text-rose-500',
+                )}
+              >
+                <Heart className={cn('h-4 w-4', liked && 'fill-rose-500 text-rose-500')} />
+                {social.likeCounts[item.id] || 0}
+              </button>
+
+              <button type="button" onClick={share} className="ghost-button">
+                <Share2 className="h-4 w-4" /> {copied ? 'Link copied' : 'Share'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => (user ? setReportOpen(true) : navigateToLogin())}
+                className="ghost-button"
+              >
+                <Flag className="h-4 w-4" /> Report
+              </button>
+
+              {claimable && (
+                <button
+                  type="button"
+                  onClick={() => (user ? setClaimOpen(true) : navigateToLogin())}
+                  className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-teal-500 to-cyan-500 px-5 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-teal-500/25 transition hover:brightness-110"
+                >
+                  <HandHeart className="h-4 w-4" /> Claim this item
+                </button>
+              )}
+
+              {!claimable && item.type === 'found' && (
+                <span className="rounded-2xl bg-slate-100 px-4 py-2.5 text-xs font-bold text-slate-500">
+                  {item.status === 'returned'
+                    ? 'Returned to its owner — no further claims'
+                    : item.status === 'approved_handover'
+                      ? 'Handover approved — claims closed'
+                      : 'Claims closed'}
+                </span>
+              )}
+            </div>
+
+            {notice && (
+              <p className="mt-3 rounded-2xl bg-amber-50 px-3.5 py-2.5 text-sm font-semibold text-amber-800">{notice}</p>
+            )}
+
+            {isOwner && (
+              <div className="mt-5 flex flex-wrap gap-2 border-t border-border/70 pt-4">
+                <span className="w-full text-[10px] font-extrabold uppercase tracking-wide text-slate-400">
+                  Manage your post
+                </span>
+                {!['claim_pending', 'under_review', 'approved_handover'].includes(item.status) &&
+                  !(Number(item.open_claims) > 0) && (
+                    <Link to={`/items/${item.id}/edit`} className="ghost-button px-4 py-2 text-xs">
+                      <Pencil className="h-3.5 w-3.5" /> Edit post
+                    </Link>
+                  )}
+                {item.status !== 'closed' && item.status !== 'returned' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => manage('close')}
+                    className="ghost-button px-4 py-2 text-xs disabled:opacity-60"
+                  >
+                    <Archive className="h-3.5 w-3.5" /> Close this post
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => manage('delete')}
+                  className="inline-flex items-center gap-1.5 rounded-2xl bg-rose-50 px-4 py-2 text-xs font-bold text-rose-600 transition hover:bg-rose-100 disabled:opacity-60"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete post
+                </button>
+              </div>
+            )}
+
+            {item.status === 'returned' && (
+              <p className="mt-4 inline-flex items-center gap-2 rounded-2xl bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-emerald-700">
+                <CheckCircle2 className="h-4 w-4" /> Reunited with its owner {item.returned_date ? 'on ' + fullDate(item.returned_date) : ''}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-3xl bg-gradient-to-br from-violet-50 to-cyan-50 p-4 text-xs leading-relaxed text-slate-600 ring-1 ring-violet-100">
+            <span className="font-extrabold text-violet-800">How claims stay fair.</span> The finder privately described
+            details only the real owner would know. Claiming asks a few questions and compares meaning, not wording, so
+            different phrasing still counts as a match. Anything uncertain goes to an administrator.
+          </div>
+        </div>
+      </div>
+
+      <CommentSection itemId={item.id} user={user} onRequireLogin={navigateToLogin} />
+
+      <ClaimDialog
+        open={claimOpen}
+        onOpenChange={setClaimOpen}
+        item={item}
+        user={user}
+        onRequireLogin={navigateToLogin}
+        onFinished={loadItem}
+      />
+
+      <ReportDialog
+        open={reportOpen}
+        onOpenChange={setReportOpen}
+        targetType="item"
+        targetId={item.id}
+        targetLabel={item.title}
+      />
+    </div>
+  );
+}

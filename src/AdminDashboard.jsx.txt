@@ -1,0 +1,226 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { base44 } from '@/api/base44Client';
+import { ShieldCheck, LayoutDashboard, ClipboardCheck, PackageCheck, Flag, Users, Settings, Loader2 } from 'lucide-react';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import AdminStats from '@/components/admin/AdminStats';
+import AdminClaims from '@/components/admin/AdminClaims';
+import AdminItems from '@/components/admin/AdminItems';
+import AdminReports from '@/components/admin/AdminReports';
+import AdminUsers from '@/components/admin/AdminUsers';
+import AdminSettings from '@/components/admin/AdminSettings';
+import { callFunction, loadConfig } from '@/lib/api';
+import { useAuth } from '@/lib/AuthContext';
+import { isAdminUser } from '@/lib/roles';
+
+const EMPTY_SUMMARY = {
+  lost: 0,
+  found: 0,
+  returned: 0,
+  openItems: 0,
+  claimsAwaiting: 0,
+  claimsApproved: 0,
+  openReports: 0,
+  members: 0,
+};
+
+export default function AdminDashboard() {
+  const { user, refreshUser } = useAuth();
+  // Re-read the signed-in user before deciding anything, so an admin role
+  // assigned after this session started is recognised straight away.
+  const [access, setAccess] = useState('checking');
+  const [roleCheckToken, setRoleCheckToken] = useState(0);
+  const [summary, setSummary] = useState(EMPTY_SUMMARY);
+  const [config, setConfig] = useState(null);
+  const [statsLoading, setStatsLoading] = useState(true);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const isAdmin = access === 'admin';
+
+  useEffect(() => {
+    let cancelled = false;
+    setAccess('checking');
+    (async () => {
+      const { user: currentUser, error } = await refreshUser();
+      if (cancelled) return;
+      if (isAdminUser(currentUser)) setAccess('admin');
+      else if (error === 'failed') setAccess('error');
+      else setAccess('denied');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshUser, roleCheckToken]);
+
+  useEffect(() => {
+    if (!isAdmin) return undefined;
+    let cancelled = false;
+    setStatsLoading(true);
+    (async () => {
+      const [lost, found, returned, openItems, claimsAwaiting, claimsApproved, openReports, members, configRow, users] =
+        await Promise.all([
+          base44.entities.Item.count({ type: 'lost' }).catch(() => 0),
+          base44.entities.Item.count({ type: 'found' }).catch(() => 0),
+          base44.entities.Item.count({ status: 'returned' }).catch(() => 0),
+          base44.entities.Item
+            .count({ status: { $in: ['lost', 'found', 'claim_pending', 'under_review', 'approved_handover'] } })
+            .catch(() => 0),
+          base44.entities.Claim.count({ status: { $in: ['submitted', 'needs_more_info', 'under_review'] } }).catch(() => 0),
+          base44.entities.Claim.count({ status: 'approved' }).catch(() => 0),
+          base44.entities.Report.count({ status: { $in: ['open', 'reviewing'] } }).catch(() => 0),
+          base44.entities.Profile.count({}).catch(() => 0),
+          loadConfig(),
+          base44.entities.User.list().catch(() => []),
+        ]);
+      if (cancelled) return;
+      setSummary({
+        lost: Number(lost) || 0,
+        found: Number(found) || 0,
+        returned: Number(returned) || 0,
+        openItems: Number(openItems) || 0,
+        claimsAwaiting: Number(claimsAwaiting) || 0,
+        claimsApproved: Number(claimsApproved) || 0,
+        openReports: Number(openReports) || 0,
+        members: Array.isArray(users) ? users.length : Number(members) || 0,
+      });
+      setConfig(configRow);
+      setStatsLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, refreshToken]);
+
+  const runAction = async (payload) => {
+    setBusy(true);
+    setNotice('');
+    const { error } = await callFunction('adminAction', payload);
+    setBusy(false);
+    if (error) {
+      setNotice(error);
+      return false;
+    }
+    setRefreshToken((value) => value + 1);
+    return true;
+  };
+
+  if (access === 'checking') {
+    return (
+      <div className="soft-card mx-auto flex max-w-lg flex-col items-center gap-3 p-8 text-center">
+        <Loader2 className="h-6 w-6 animate-spin text-violet-500" />
+        <p className="text-sm font-semibold text-slate-500">Checking your access…</p>
+      </div>
+    );
+  }
+
+  if (access === 'error') {
+    return (
+      <div className="soft-card mx-auto max-w-lg p-8 text-center">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-amber-50 text-amber-500">
+          <ShieldCheck className="h-7 w-7" />
+        </div>
+        <h1 className="mt-4 font-display text-xl font-extrabold text-slate-900">
+          We could not confirm your access
+        </h1>
+        <p className="mt-2 text-sm text-slate-500">
+          Your sign-in details could not be loaded. Check your connection, then try again.
+        </p>
+        <button
+          type="button"
+          onClick={() => setRoleCheckToken((value) => value + 1)}
+          className="gradient-button mt-5"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="soft-card mx-auto max-w-lg p-8 text-center">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-slate-100 text-slate-400">
+          <ShieldCheck className="h-7 w-7" />
+        </div>
+        <h1 className="mt-4 font-display text-xl font-extrabold text-slate-900">Administrators only</h1>
+        <p className="mt-2 text-sm text-slate-500">
+          This dashboard reviews claims, private identifying details and community reports. It is open to accounts
+          whose role is <span className="font-bold text-slate-700">admin</span> — ask an administrator to give your
+          account that role if you need access.
+        </p>
+        <p className="mt-3 rounded-2xl bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-500">
+          Signed in as {user?.email || 'a guest'}
+        </p>
+        <Link to="/" className="gradient-button mt-5">
+          Back to the feed
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <header className="soft-card flex flex-wrap items-center gap-4 p-5">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-slate-800 to-violet-700 text-white shadow-lg">
+          <ShieldCheck className="h-6 w-6" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h1 className="font-display text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">
+            Admin dashboard
+          </h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Review claims and private verification details, confirm handovers, moderate posts and keep the points fair.
+          </p>
+        </div>
+        {statsLoading && <Loader2 className="h-5 w-5 animate-spin text-slate-400" />}
+      </header>
+
+      {notice && (
+        <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">{notice}</p>
+      )}
+
+      <Tabs defaultValue="overview">
+        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 rounded-2xl bg-slate-100 p-1">
+          <TabsTrigger value="overview" className="gap-1.5 rounded-xl text-xs font-bold">
+            <LayoutDashboard className="h-3.5 w-3.5" /> Overview
+          </TabsTrigger>
+          <TabsTrigger value="claims" className="gap-1.5 rounded-xl text-xs font-bold">
+            <ClipboardCheck className="h-3.5 w-3.5" /> Claims
+          </TabsTrigger>
+          <TabsTrigger value="items" className="gap-1.5 rounded-xl text-xs font-bold">
+            <PackageCheck className="h-3.5 w-3.5" /> Items
+          </TabsTrigger>
+          <TabsTrigger value="reports" className="gap-1.5 rounded-xl text-xs font-bold">
+            <Flag className="h-3.5 w-3.5" /> Reports
+          </TabsTrigger>
+          <TabsTrigger value="members" className="gap-1.5 rounded-xl text-xs font-bold">
+            <Users className="h-3.5 w-3.5" /> Members
+          </TabsTrigger>
+          <TabsTrigger value="settings" className="gap-1.5 rounded-xl text-xs font-bold">
+            <Settings className="h-3.5 w-3.5" /> Settings
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="mt-5">
+          <AdminStats summary={summary} config={config} />
+        </TabsContent>
+        <TabsContent value="claims" className="mt-5">
+          <AdminClaims refreshToken={refreshToken} onAction={runAction} busy={busy} />
+        </TabsContent>
+        <TabsContent value="items" className="mt-5">
+          <AdminItems refreshToken={refreshToken} onAction={runAction} busy={busy} />
+        </TabsContent>
+        <TabsContent value="reports" className="mt-5">
+          <AdminReports refreshToken={refreshToken} onAction={runAction} busy={busy} />
+        </TabsContent>
+        <TabsContent value="members" className="mt-5">
+          <AdminUsers refreshToken={refreshToken} onAction={runAction} busy={busy} currentUserId={user?.id} />
+        </TabsContent>
+        <TabsContent value="settings" className="mt-5">
+          <AdminSettings refreshToken={refreshToken} onAction={runAction} busy={busy} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}

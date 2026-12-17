@@ -1,0 +1,165 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { base44 } from '@/api/base44Client';
+import { FileText, Loader2, Archive, Trash2, Eye, Pencil } from 'lucide-react';
+import EmptyState from '@/components/EmptyState';
+import { asArray, callFunction } from '@/lib/api';
+import { statusLabel, timeAgo } from '@/lib/format';
+import { cn } from '@/lib/utils';
+import { useAuth } from '@/lib/AuthContext';
+
+const STATUS_STYLES = {
+  lost: 'bg-rose-100 text-rose-700',
+  found: 'bg-teal-100 text-teal-700',
+  claim_pending: 'bg-indigo-100 text-indigo-700',
+  under_review: 'bg-amber-100 text-amber-700',
+  approved_handover: 'bg-cyan-100 text-cyan-700',
+  returned: 'bg-emerald-100 text-emerald-700',
+  closed: 'bg-slate-100 text-slate-500',
+};
+
+export default function MyPosts() {
+  const { user } = useAuth();
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const load = async () => {
+    if (!user?.id) return;
+    const rows = asArray(
+      await base44.entities.Item.filter({ created_by_id: user.id }, { sort: '-created_date', limit: 60 }),
+    );
+    setItems(rows);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    setLoading(true);
+    load();
+  }, [user?.id]);
+
+  const manage = async (item, action) => {
+    setBusy(item.id);
+    setNotice('');
+    const { error } = await callFunction('itemActions', { action, item_id: item.id, reason: 'Closed by the poster' });
+    setBusy('');
+    if (error) {
+      setNotice(error);
+      return;
+    }
+    await load();
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center gap-2 py-24 text-sm font-semibold text-slate-400">
+        <Loader2 className="h-5 w-5 animate-spin" /> Loading your posts…
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <header className="soft-card flex items-center gap-4 p-5">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-600 to-cyan-500 text-white shadow-lg">
+          <FileText className="h-6 w-6" />
+        </div>
+        <div>
+          <h1 className="font-display text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">My posts</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Everything you have reported, with its live status. Edit a post whenever a detail changes, or delete one you no
+            longer want.
+          </p>
+        </div>
+      </header>
+
+      {notice && <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">{notice}</p>}
+
+      {!items.length ? (
+        <EmptyState
+          icon={FileText}
+          title="You have not posted yet"
+          message="Report a lost or found item and it appears in the community feed straight away."
+          action={
+            <Link to="/report" className="gradient-button">
+              Report an item
+            </Link>
+          }
+        />
+      ) : (
+        <div className="space-y-4">
+          {items.map((item) => (
+            <article key={item.id} className="soft-card flex flex-col gap-4 p-4 sm:flex-row sm:items-center">
+              <Link
+                to={`/items/${item.id}`}
+                className="h-20 w-full shrink-0 overflow-hidden rounded-2xl bg-gradient-to-br from-violet-500 to-cyan-500 sm:h-20 sm:w-24"
+              >
+                {item.image_url ? (
+                  <img src={item.image_url} alt="" className="h-full w-full object-cover" />
+                ) : null}
+              </Link>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={cn(
+                      'rounded-full px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wide',
+                      STATUS_STYLES[item.status] || 'bg-slate-100 text-slate-500',
+                    )}
+                  >
+                    {statusLabel(item.status)}
+                  </span>
+                  <span className="text-[10px] font-extrabold uppercase tracking-wide text-slate-400">
+                    {item.type === 'lost' ? 'Lost' : 'Found'} · {item.category}
+                  </span>
+                </div>
+                <Link to={`/items/${item.id}`}>
+                  <h3 className="mt-1.5 truncate text-sm font-extrabold text-slate-900 hover:text-violet-700">
+                    {item.title}
+                  </h3>
+                </Link>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {item.location} · posted {timeAgo(item.created_date)}
+                  {Number(item.open_claims) > 0 && (
+                    <span className="ml-1 font-bold text-amber-700">· {item.open_claims} claim(s) in progress</span>
+                  )}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <Link to={`/items/${item.id}`} className="ghost-button px-3.5 py-2 text-xs">
+                  <Eye className="h-3.5 w-3.5" /> View
+                </Link>
+                {!['claim_pending', 'under_review', 'approved_handover'].includes(item.status) &&
+                  !(Number(item.open_claims) > 0) && (
+                    <Link to={`/items/${item.id}/edit`} className="ghost-button px-3.5 py-2 text-xs">
+                      <Pencil className="h-3.5 w-3.5" /> Edit
+                    </Link>
+                  )}
+                {item.status !== 'closed' && item.status !== 'returned' && (
+                  <button
+                    type="button"
+                    disabled={busy === item.id}
+                    onClick={() => manage(item, 'close')}
+                    className="ghost-button px-3.5 py-2 text-xs disabled:opacity-60"
+                  >
+                    <Archive className="h-3.5 w-3.5" /> Close
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busy === item.id}
+                  onClick={() => manage(item, 'delete')}
+                  className="inline-flex items-center gap-1.5 rounded-2xl bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-600 transition hover:bg-rose-100 disabled:opacity-60"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

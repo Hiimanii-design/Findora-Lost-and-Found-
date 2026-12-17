@@ -1,0 +1,108 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { base44 } from '@/api/base44Client';
+import { ClipboardCheck, Loader2 } from 'lucide-react';
+import ClaimCard from '@/components/ClaimCard';
+import EmptyState from '@/components/EmptyState';
+import { asArray, callFunction } from '@/lib/api';
+import { useAuth } from '@/lib/AuthContext';
+
+export default function MyClaims() {
+  const { user } = useAuth();
+  const [claims, setClaims] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  const load = async () => {
+    if (!user?.id) return;
+    const rows = asArray(
+      await base44.entities.Claim.filter({ created_by_id: user.id }, { sort: '-created_date', limit: 60 }),
+    );
+    setClaims(rows);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    setLoading(true);
+    load();
+  }, [user?.id]);
+
+  const act = async (payload) => {
+    setBusy(true);
+    setNotice('');
+    const { error } = await callFunction('claimFlow', payload);
+    setBusy(false);
+    if (error) {
+      setNotice(error);
+      return;
+    }
+    await load();
+  };
+
+  const verify = async (claim) => {
+    setBusy(true);
+    setNotice('');
+    const { error } = await callFunction('verifyClaim', { claim_id: claim.id });
+    setBusy(false);
+    if (error) {
+      setNotice(error);
+      return;
+    }
+    await load();
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center gap-2 py-24 text-sm font-semibold text-slate-400">
+        <Loader2 className="h-5 w-5 animate-spin" /> Loading your claims…
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <header className="soft-card flex items-center gap-4 p-5">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-500 text-white shadow-lg">
+          <ClipboardCheck className="h-6 w-6" />
+        </div>
+        <div>
+          <h1 className="font-display text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">My claims</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Track verification progress, see your match scores, and withdraw a claim if you no longer need it.
+          </p>
+        </div>
+      </header>
+
+      {notice && (
+        <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">{notice}</p>
+      )}
+
+      {!claims.length ? (
+        <EmptyState
+          icon={ClipboardCheck}
+          title="No claims yet"
+          message="When you recognise a found item as yours, claim it and answer a few private verification questions."
+          action={
+            <Link to="/found" className="gradient-button">
+              Browse found items
+            </Link>
+          }
+        />
+      ) : (
+        <div className="space-y-4">
+          {claims.map((claim) => (
+            <ClaimCard
+              key={claim.id}
+              claim={claim}
+              busy={busy}
+              onWithdraw={(row) => act({ action: 'withdraw', claim_id: row.id })}
+              onRequestReview={(row) => act({ action: 'request_review', claim_id: row.id })}
+              onVerify={verify}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
